@@ -1,0 +1,941 @@
+openapi: 3.1.0
+info:
+  title: ProjectFlow API
+  version: 1.0.0
+  description: |
+    REST API for ProjectFlow — a consulting/staffing operations platform.
+
+    Powered by **Supabase PostgREST**. All endpoints live under your project's
+    REST base URL:
+
+    ```
+    https://<project-ref>.supabase.co/rest/v1
+    ```
+
+    ### Authentication
+    Every request must include two headers:
+
+    | Header | Value |
+    |---|---|
+    | `apikey` | Your project's **anon key** |
+    | `Authorization` | `Bearer <anon-key>` (or a user JWT for RLS-scoped access) |
+
+    ### Common query parameters (all GET endpoints)
+    | Parameter | Example | Description |
+    |---|---|---|
+    | `select` | `select=id,emp_name,status` | Columns to return |
+    | `order` | `order=emp_name.asc` | Sort order |
+    | `limit` | `limit=50` | Max rows |
+    | `offset` | `offset=100` | Pagination |
+
+    ### Filter operators
+    Append operators to the column name as a query param:
+
+    | Operator | Syntax | SQL equivalent |
+    |---|---|---|
+    | equals | `status=eq.Active` | `status = 'Active'` |
+    | not equals | `status=neq.Exited` | `status != 'Exited'` |
+    | in list | `status=in.(Active,Exited)` | `status IN (...)` |
+    | like | `emp_name=ilike.*alice*` | `ILIKE '%alice%'` |
+
+    ### Embedded relations
+    Use `select` to embed related rows:
+    ```
+    GET /allocations?select=*,allocation_weeks(week_str,fte)
+    ```
+
+servers:
+  - url: https://{projectRef}.supabase.co/rest/v1
+    description: Supabase PostgREST
+    variables:
+      projectRef:
+        default: your-project-ref
+        description: Your Supabase project reference ID
+
+security:
+  - ApiKeyAuth: []
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: apikey
+    BearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    Select:
+      name: select
+      in: query
+      description: Comma-separated list of columns to return
+      schema: { type: string, example: '*' }
+    Order:
+      name: order
+      in: query
+      description: "Column and direction, e.g. `emp_name.asc`"
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 1000 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0 }
+    Prefer:
+      name: Prefer
+      in: header
+      description: "PostgREST behaviour hint, e.g. `return=representation`"
+      schema:
+        type: string
+        enum:
+          - return=representation
+          - return=minimal
+          - resolution=merge-duplicates
+          - resolution=ignore-duplicates
+
+  schemas:
+    Employee:
+      type: object
+      required: [emp_name, emp_id, status]
+      properties:
+        id:          { type: integer, readOnly: true }
+        emp_name:    { type: string, example: Alice Johnson }
+        emp_id:      { type: string, example: EMP001 }
+        doj:         { type: string, format: date, nullable: true, example: '2020-03-15' }
+        doe:         { type: string, format: date, nullable: true, example: '2024-06-30' }
+        department:  { type: string, nullable: true, example: Engineering }
+        designation: { type: string, nullable: true, example: Tech Lead }
+        primary_skill:    { type: string, nullable: true, example: React }
+        secondary_skills: { type: array, items: { type: string }, example: ['Node.js','TypeScript'] }
+        prev_experience:  { type: string, nullable: true, example: '3.06' }
+        status:      { type: string, enum: [Active, Exited], example: Active }
+        created_at:  { type: string, format: date-time, readOnly: true }
+
+    Customer:
+      type: object
+      required: [customer_name, legal_entity_name, billing_currency, msa_signed, customer_status]
+      properties:
+        id:                     { type: integer, readOnly: true }
+        customer_name:          { type: string, example: Acme Corp }
+        legal_entity_name:      { type: string, example: Acme Corporation Ltd }
+        billing_address:        { type: string, nullable: true }
+        billing_currency:       { type: string, example: USD }
+        msa_signed:             { type: string, enum: [Yes, No] }
+        valid_from:             { type: string, nullable: true, example: '16-Dec-19', description: Week string (DD-Mon-YY) }
+        valid_to:               { type: string, nullable: true, example: '12-Jan-26', description: Week string (DD-Mon-YY) }
+        msa_termination_notice: { type: integer, nullable: true, example: 30 }
+        customer_status:        { type: string, enum: [Active, Inactive, Archived] }
+        file_attachment:        { type: string, nullable: true }
+
+    Project:
+      type: object
+      required: [customer_name, project_name, currency, sow_signed, project_status]
+      properties:
+        id:                { type: integer, readOnly: true }
+        customer_name:     { type: string, example: Acme Corp }
+        project_name:      { type: string, example: Portal Redesign }
+        project_type:      { type: string, nullable: true, example: Fixed Price }
+        project_manager:   { type: string, nullable: true, example: Alice Johnson }
+        currency:          { type: string, example: USD }
+        tcv:               { type: number, nullable: true, example: 250000 }
+        sow_signed:        { type: string, enum: [Yes, No] }
+        project_status:    { type: string, enum: [Active, Completed, 'On Hold', Cancelled, Archived] }
+        tenure_weeks:      { type: integer, nullable: true, example: 52 }
+        valid_from:        { type: string, nullable: true, example: '06-Jan-25' }
+        valid_to:          { type: string, nullable: true, example: '05-Jan-26' }
+        po_reference:      { type: string, nullable: true }
+        termination_notice: { type: integer, nullable: true }
+
+    ProjectBudget:
+      type: object
+      required: [customer_name, project_name, sow_budget]
+      properties:
+        id:            { type: integer, readOnly: true }
+        customer_name: { type: string, example: Acme Corp }
+        project_name:  { type: string, example: Portal Redesign }
+        project_type:  { type: string, nullable: true }
+        role:          { type: string, nullable: true, example: Tech Lead }
+        sow_budget:    { type: number, example: 40, description: Budgeted hours }
+
+    Allocation:
+      type: object
+      required: [customer_name, project_name, employee_name]
+      properties:
+        id:              { type: integer, readOnly: true }
+        customer_name:   { type: string }
+        project_name:    { type: string }
+        project_manager: { type: string, nullable: true }
+        project_type:    { type: string, nullable: true }
+        project_status:  { type: string, nullable: true }
+        sow_role:        { type: string, nullable: true }
+        employee_name:   { type: string, example: Alice Johnson }
+        employee_id:     { type: string, example: EMP001 }
+        lwd:             { type: string, nullable: true, description: Last working day (ISO date) }
+        skill:           { type: string, nullable: true }
+        allocation_weeks:
+          type: array
+          readOnly: true
+          description: Embedded via `select=*,allocation_weeks(week_str,fte)`
+          items: { $ref: '#/components/schemas/AllocationWeek' }
+
+    AllocationWeek:
+      type: object
+      required: [allocation_id, week_str, fte]
+      properties:
+        id:            { type: integer, readOnly: true }
+        allocation_id: { type: integer, example: 1 }
+        week_str:      { type: string, example: '06-Jan-25', description: Monday week label (DD-Mon-YY) }
+        fte:           { type: number, minimum: 0, maximum: 100, example: 100, description: Percentage of a 40-hr week (0–100) }
+
+    Milestone:
+      type: object
+      required: [customer_name, project_name, milestone_name, status]
+      properties:
+        id:               { type: integer, readOnly: true }
+        customer_name:    { type: string }
+        project_name:     { type: string }
+        milestone_name:   { type: string, example: Discovery & Design Phase }
+        milestone_amount: { type: number, nullable: true, example: 50000 }
+        due_date:         { type: string, format: date, nullable: true, example: '2025-02-28' }
+        actual_date:      { type: string, format: date, nullable: true }
+        actual_amount:    { type: number, nullable: true }
+        status:           { type: string, enum: [Pending, Invoiced, Paid, Overdue] }
+
+    Invoice:
+      type: object
+      required: [customer_name, project_name, amount, currency, status]
+      properties:
+        id:                   { type: integer, readOnly: true }
+        customer_name:        { type: string }
+        project_name:         { type: string }
+        milestone_id:         { type: integer, nullable: true }
+        milestone_name:       { type: string, nullable: true }
+        invoice_number:       { type: string, nullable: true, example: INV-2025-001 }
+        invoice_date:         { type: string, format: date, nullable: true }
+        billing_period_start: { type: string, format: date, nullable: true }
+        billing_period_end:   { type: string, format: date, nullable: true }
+        amount:               { type: number, example: 50000 }
+        currency:             { type: string, example: USD }
+        status:               { type: string, enum: [Draft, Sent, Paid, Overdue, Cancelled] }
+        due_date:             { type: string, format: date, nullable: true }
+        payment_date:         { type: string, format: date, nullable: true }
+
+    AppUser:
+      type: object
+      required: [username, full_name, email, group_name]
+      properties:
+        id:         { type: integer, readOnly: true }
+        username:   { type: string, example: admin }
+        full_name:  { type: string, example: Administrator }
+        email:      { type: string, format: email }
+        group_name: { type: string, example: Admin }
+        is_active:  { type: boolean, default: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+
+    UserGroup:
+      type: object
+      required: [group_name]
+      properties:
+        id:          { type: integer, readOnly: true }
+        group_name:  { type: string, example: Admin }
+        description: { type: string }
+        permissions:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              view:   { type: boolean }
+              edit:   { type: boolean }
+              delete: { type: boolean }
+
+    AuditLog:
+      type: object
+      required: [username, full_name, action, entity_type, entity_id, entity_name]
+      properties:
+        id:          { type: integer, readOnly: true }
+        timestamp:   { type: string, format: date-time, readOnly: true }
+        username:    { type: string }
+        full_name:   { type: string }
+        action:      { type: string, enum: [CREATE, UPDATE, DELETE, ARCHIVE, EXIT] }
+        entity_type: { type: string, example: Employee }
+        entity_id:   { type: string, example: '42' }
+        entity_name: { type: string, example: Alice Johnson }
+        changes:     { type: object }
+
+    DropdownValues:
+      type: object
+      required: [category, values]
+      properties:
+        id:       { type: integer, readOnly: true }
+        category: { type: string, example: department }
+        values:   { type: array, items: { type: string } }
+
+    Error:
+      type: object
+      properties:
+        code:    { type: string }
+        details: { type: string }
+        hint:    { type: string }
+        message: { type: string }
+
+paths:
+  # ── Employees ────────────────────────────────────────────────────────────────
+  /employees:
+    get:
+      summary: List employees
+      tags: [Employees]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: status
+          in: query
+          description: Filter by status, e.g. `status=eq.Active`
+          schema: { type: string }
+        - name: emp_id
+          in: query
+          description: Filter by employee ID, e.g. `emp_id=eq.EMP001`
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of employees
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Employee' }
+
+    post:
+      summary: Create employee
+      tags: [Employees]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Employee' }
+      responses:
+        '201': { description: Created }
+        '409': { description: emp_id conflict }
+
+  /employees/{filter}:
+    patch:
+      summary: Update employee(s)
+      tags: [Employees]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          description: "PostgREST filter as a query string, e.g. `id=eq.1`"
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Employee' }
+      responses:
+        '200': { description: Updated }
+        '204': { description: Updated (no content) }
+    delete:
+      summary: Delete employee(s)
+      tags: [Employees]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          description: "e.g. `id=eq.1`"
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Customers ────────────────────────────────────────────────────────────────
+  /customers:
+    get:
+      summary: List customers
+      tags: [Customers]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: customer_status
+          in: query
+          description: e.g. `customer_status=eq.Active`
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of customers
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Customer' }
+    post:
+      summary: Create customer
+      tags: [Customers]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Customer' }
+      responses:
+        '201': { description: Created }
+
+  /customers/{filter}:
+    patch:
+      summary: Update customer(s)
+      tags: [Customers]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Customer' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete customer(s)
+      tags: [Customers]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Projects ─────────────────────────────────────────────────────────────────
+  /projects:
+    get:
+      summary: List projects
+      tags: [Projects]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: customer_name
+          in: query
+          description: e.g. `customer_name=eq.Acme Corp`
+          schema: { type: string }
+        - name: project_status
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of projects
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Project' }
+    post:
+      summary: Create project
+      tags: [Projects]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Project' }
+      responses:
+        '201': { description: Created }
+
+  /projects/{filter}:
+    patch:
+      summary: Update project(s)
+      tags: [Projects]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Project' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete project(s)
+      tags: [Projects]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Project Budgets ───────────────────────────────────────────────────────────
+  /project_budgets:
+    get:
+      summary: List project budgets
+      tags: [Budgets]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - name: customer_name
+          in: query
+          schema: { type: string }
+        - name: project_name
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of budget entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ProjectBudget' }
+    post:
+      summary: Create budget entry
+      tags: [Budgets]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectBudget' }
+      responses:
+        '201': { description: Created }
+
+  /project_budgets/{filter}:
+    patch:
+      summary: Update budget entry/entries
+      tags: [Budgets]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProjectBudget' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete budget entry/entries
+      tags: [Budgets]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Allocations ───────────────────────────────────────────────────────────────
+  /allocations:
+    get:
+      summary: List allocations
+      description: |
+        Embed weekly FTE data by adding `allocation_weeks(week_str,fte)` to the `select` parameter:
+        ```
+        GET /allocations?select=*,allocation_weeks(week_str,fte)&customer_name=eq.Acme Corp
+        ```
+      tags: [Allocations]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - name: customer_name
+          in: query
+          schema: { type: string }
+        - name: project_name
+          in: query
+          schema: { type: string }
+        - name: employee_name
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of allocations
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Allocation' }
+    post:
+      summary: Create allocation (upsert with Prefer header)
+      tags: [Allocations]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Allocation' }
+      responses:
+        '201': { description: Created }
+
+  /allocations/{filter}:
+    patch:
+      summary: Update allocation(s)
+      tags: [Allocations]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Allocation' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete allocation(s)
+      tags: [Allocations]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  /allocation_weeks:
+    get:
+      summary: List allocation weeks
+      tags: [Allocations]
+      parameters:
+        - name: allocation_id
+          in: query
+          description: e.g. `allocation_id=eq.1`
+          schema: { type: string }
+        - name: week_str
+          in: query
+          description: e.g. `week_str=eq.06-Jan-25`
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of allocation week rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AllocationWeek' }
+    post:
+      summary: Insert / upsert allocation weeks
+      tags: [Allocations]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/AllocationWeek' }
+                - type: array
+                  items: { $ref: '#/components/schemas/AllocationWeek' }
+      responses:
+        '201': { description: Created }
+
+  /allocation_weeks/{filter}:
+    delete:
+      summary: Delete allocation weeks
+      tags: [Allocations]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          description: e.g. `allocation_id=eq.1`
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Milestones ────────────────────────────────────────────────────────────────
+  /milestones:
+    get:
+      summary: List milestones
+      tags: [Milestones]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - name: customer_name
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of milestones
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Milestone' }
+    post:
+      summary: Create milestone
+      tags: [Milestones]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Milestone' }
+      responses:
+        '201': { description: Created }
+
+  /milestones/{filter}:
+    patch:
+      summary: Update milestone(s)
+      tags: [Milestones]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Milestone' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete milestone(s)
+      tags: [Milestones]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Invoices ──────────────────────────────────────────────────────────────────
+  /invoices:
+    get:
+      summary: List invoices
+      tags: [Invoices]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - name: customer_name
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of invoices
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Invoice' }
+    post:
+      summary: Create invoice
+      tags: [Invoices]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Invoice' }
+      responses:
+        '201': { description: Created }
+
+  /invoices/{filter}:
+    patch:
+      summary: Update invoice(s)
+      tags: [Invoices]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Invoice' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete invoice(s)
+      tags: [Invoices]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Users ─────────────────────────────────────────────────────────────────────
+  /app_users:
+    get:
+      summary: List app users
+      tags: [Settings]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - name: is_active
+          in: query
+          schema: { type: string, example: 'is_active=eq.true' }
+      responses:
+        '200':
+          description: Array of users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AppUser' }
+    post:
+      summary: Create user
+      tags: [Settings]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppUser' }
+      responses:
+        '201': { description: Created }
+
+  /app_users/{filter}:
+    patch:
+      summary: Update user(s)
+      tags: [Settings]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AppUser' }
+      responses:
+        '200': { description: Updated }
+    delete:
+      summary: Delete user(s)
+      tags: [Settings]
+      parameters:
+        - name: filter
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  # ── Audit Logs ────────────────────────────────────────────────────────────────
+  /audit_logs:
+    get:
+      summary: List audit log entries
+      tags: [Audit]
+      parameters:
+        - $ref: '#/components/parameters/Select'
+        - $ref: '#/components/parameters/Order'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - name: action
+          in: query
+          description: e.g. `action=eq.DELETE`
+          schema: { type: string }
+        - name: entity_type
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Array of audit log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditLog' }
+    post:
+      summary: Write audit log entry
+      tags: [Audit]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuditLog' }
+      responses:
+        '201': { description: Created }
+
+  # ── Dropdown Values ───────────────────────────────────────────────────────────
+  /dropdown_values:
+    get:
+      summary: List dropdown option sets
+      tags: [Settings]
+      responses:
+        '200':
+          description: All dropdown categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DropdownValues' }
+    post:
+      summary: Upsert dropdown values
+      description: |
+        Send with `Prefer: resolution=merge-duplicates` to upsert by `category`.
+      tags: [Settings]
+      parameters:
+        - $ref: '#/components/parameters/Prefer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { $ref: '#/components/schemas/DropdownValues' }
+                - type: array
+                  items: { $ref: '#/components/schemas/DropdownValues' }
+      responses:
+        '201': { description: Created / updated }
+
+tags:
+  - name: Employees
+    description: Workforce records — active and exited staff
+  - name: Customers
+    description: Client organisations and MSA contracts
+  - name: Projects
+    description: Engagements linked to customers
+  - name: Budgets
+    description: SOW role-based hour budgets per project
+  - name: Allocations
+    description: Weekly resource assignments (header + week rows)
+  - name: Milestones
+    description: Project payment milestones
+  - name: Invoices
+    description: Invoice records linked to milestones
+  - name: Audit
+    description: Immutable change log (append-only)
+  - name: Settings
+    description: App users, user groups, and dropdown values
